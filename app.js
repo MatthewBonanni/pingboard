@@ -369,7 +369,6 @@ async function importBoard(file) {
   });
 }
 
-/* Authors the user follows: highlighted wherever they appear, and a list in Add PRs. */
 /* Whose activity does not count as an update. One rule per line, "who [kind …]": who is a login,
    @me, or a pattern with * (name[bot] matches only the bot); no kinds means every kind. */
 function parseQuiet(text) {
@@ -405,6 +404,7 @@ function isQuiet(kind, login) {
   });
 }
 
+/* Authors the user follows: highlighted wherever they appear, and a list in Add PRs. */
 function parseLogins(text) {
   const logins = [];
   for (const token of text.split(/[\s,@]+/)) {
