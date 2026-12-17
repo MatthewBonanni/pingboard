@@ -359,6 +359,9 @@ a.num:hover { text-decoration: underline; color: var(--text); }
 .comment:hover { background: var(--panel-soft); }
 .comment-head { font-size: 12px; color: var(--quiet); }
 .comment-body { font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
+.inline-comments { display: grid; gap: 2px; margin-left: 12px; padding-left: 10px; border-left: 2px solid var(--line); }
+.inline-comments summary { font-size: 12px; color: var(--muted); cursor: pointer; padding: 2px 0; }
+.inline-comments .comment-head { font-family: var(--font-mono); }
 
 /* The list is usually the narrow side. Below full width the next-step button
    lives only in the detail pane, and the × sits in the row's corner. */

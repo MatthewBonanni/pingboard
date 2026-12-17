@@ -31,6 +31,7 @@ const HIDDEN_SLOWDOWN = 5;          // background tabs poll this much slower
 const BASELINE_TTL_MS = 10 * 60 * 1000;
 const BASELINE_COMMITS = 30;        // recent base-branch commits scanned for failing jobs
 const LABELS_TTL_MS = 24 * 60 * 60 * 1000;
+const FEED_DEPTH = 5;               // comments and reviews read per PR (each)
 const ACTION_DELAY = 3000;          // ms before a comment / branch update is sent
 const BOARD_WIDTH = 520;            // default list width in px; the detail pane takes the rest
 const BOARD_MIN = 280;
@@ -196,6 +197,7 @@ const state = {
   commitFailures: new Map(), // "repo@oid" -> {hasCI, failed: [jobKey]} for finished base commits
   labels: new Map(),      // repo -> {at, items: [{name, color}]}
   searches: new Map(),    // group id -> {at, loading, error, missing: Set(pin key)}
+  expanded: new Set(),    // review urls whose inline comments are open
 
   cursor: null,
   query: "",
@@ -464,8 +466,11 @@ fragment PullRequestFields on PullRequest {
   labels(first: 40) { nodes { name color } }
   latestOpinionatedReviews(first: 20) { nodes { state author { login } } }
   reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { isViewer } } } }
-  comments(last: 5) { nodes { author { login } bodyText createdAt url } }
-  reviews(last: 5) { nodes { author { login } submittedAt } }
+  comments(last: ${FEED_DEPTH}) { nodes { author { login } bodyText createdAt url } }
+  reviews(last: ${FEED_DEPTH}) { nodes {
+    author { login } state bodyText submittedAt url
+    comments(first: 30) { totalCount nodes { path bodyText url } }
+  } }
   commits(last: 1) { nodes { commit {
     oid committedDate
     statusCheckRollup { state contexts(first: 100) {
@@ -725,6 +730,15 @@ async function toPR(pin, repo, base, { force = false } = {}) {
     reviews: pr.latestOpinionatedReviews.nodes.map((review) => ({ login: review.author?.login || "ghost", state: review.state })),
     reviewRequested: pr.state === "OPEN" && pr.reviewRequests.nodes.some((request) => request.requestedReviewer?.isViewer),
     comments: pr.comments.nodes.map((comment) => ({ login: comment.author?.login || "ghost", text: comment.bodyText.slice(0, 700), at: comment.createdAt, url: safeUrl(comment.url) })),
+    reviewPosts: pr.reviews.nodes.filter((review) => review.submittedAt).map((review) => ({
+      login: review.author?.login || "ghost",
+      state: review.state,
+      text: review.bodyText.slice(0, 700),
+      at: review.submittedAt,
+      url: safeUrl(review.url),
+      inline: review.comments.nodes.map((comment) => ({ path: comment.path, text: comment.bodyText.slice(0, 400), url: safeUrl(comment.url) })),
+      inlineTotal: review.comments.totalCount
+    })),
     activityAt: newestActivity(pr),
     behind: repo.ref?.compare?.behindBy ?? null,
     checks,
@@ -2150,11 +2164,9 @@ function renderDetail(index) {
   }
 
   const comments = [];
-  if (pr.comments.length) {
-    const section = panel("Latest comments", [el("div", { class: "comment-list" }, pr.comments.slice().reverse().map((comment) => el("a", { class: "comment", href: comment.url, target: "_blank", rel: "noopener" }, [
-      el("span", { class: "comment-head", text: `${comment.login} · ${ago(comment.at)} ago` }),
-      el("span", { class: "comment-body", text: comment.text })
-    ])))]);
+  const feed = latestFeed(pr);
+  if (feed.length) {
+    const section = panel("Latest comments", [el("div", { class: "comment-list" }, feed.map(feedItem))]);
     section.classList.add("comments");
     comments.push(section);
   }
@@ -2172,6 +2184,41 @@ function renderDetail(index) {
   detail.replaceChildren(...blocks);
   detail.scrollTop = scrollTop;
   detail.dataset.key = pin.key;
+}
+
+/* Comments and reviews, newest first, back to the point where both fetched windows still reach. */
+function latestFeed(pr) {
+  const since = [pr.comments, pr.reviewPosts]
+    .filter((items) => items.length === FEED_DEPTH)
+    .reduce((latest, items) => (items[0].at > latest ? items[0].at : latest), "");
+  return [...pr.comments, ...pr.reviewPosts].filter((item) => item.at >= since).sort((a, b) => b.at.localeCompare(a.at));
+}
+
+const REVIEW_VERBS = { APPROVED: "approved", CHANGES_REQUESTED: "requested changes", DISMISSED: "reviewed (dismissed)" };
+
+function feedItem(item) {
+  const verb = item.state ? ` ${REVIEW_VERBS[item.state] || "reviewed"}` : "";
+  const link = el("a", { class: "comment", href: item.url, target: "_blank", rel: "noopener" }, [
+    el("span", { class: "comment-head", text: `${item.login}${verb} · ${ago(item.at)} ago` }),
+    item.text ? el("span", { class: "comment-body", text: item.text }) : null
+  ]);
+  if (!item.inlineTotal) return link;
+  const more = item.inlineTotal - item.inline.length;
+  return el("div", { class: "review" }, [
+    link,
+    el("details", {
+      class: "inline-comments",
+      open: state.expanded.has(item.url),
+      ontoggle: (event) => (event.target.open ? state.expanded.add(item.url) : state.expanded.delete(item.url))
+    }, [
+      el("summary", { text: `${item.inlineTotal} inline comment${item.inlineTotal === 1 ? "" : "s"}` }),
+      ...item.inline.map((comment) => el("a", { class: "comment", href: comment.url, target: "_blank", rel: "noopener" }, [
+        el("span", { class: "comment-head", text: comment.path }),
+        el("span", { class: "comment-body", text: comment.text })
+      ])),
+      more > 0 ? el("a", { class: "muted small", href: item.url, target: "_blank", rel: "noopener", text: `${more} more on GitHub` }) : null
+    ])
+  ]);
 }
 
 function panel(title, children) {
