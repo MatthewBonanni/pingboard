@@ -188,7 +188,7 @@ const state = {
   authLoading: false,
   authError: "",
 
-  board: { groups: [], pins: [] },   // groups: [{id, name, collapsed, query?, dismissed?}]; pins: [{key, repo, number, group, addedAt, seen, seenActivity, via}]
+  board: { groups: [], pins: [] },   // groups: [{id, name, collapsed, query?, dismissed?}]; pins: [{key, repo, number, group, addedAt, seen, seenActivity, unread, via}]
   prefs: { interval: 60, notify: false, defaultRepo: DEFAULT_REPO, boardWidth: BOARD_WIDTH, following: [], repoProfiles: {}, sort: "manual", filter: "all", owner: "all", unpinClosed: false },
 
   data: new Map(),        // pin key -> PR model
@@ -266,6 +266,7 @@ function cleanBoard(raw) {
       addedAt: Number(pin.addedAt) || Date.now(),
       ...(typeof pin.seen === "string" ? { seen: pin.seen } : {}),
       ...(typeof pin.seenActivity === "string" ? { seenActivity: pin.seenActivity } : {}),
+      ...(pin.unread === true ? { unread: true } : {}),
       ...(groups.some((group) => group.id === pin.via) ? { via: pin.via } : {})
     });
   }
@@ -764,7 +765,7 @@ function newestActivity(pr) {
 function hasChanged(pin) {
   const pr = state.data.get(pin.key);
   if (!pr) return false;
-  return Boolean(pin.seen && pin.seen !== signature(pr)) || (pin.seenActivity !== undefined && pr.activityAt > pin.seenActivity);
+  return Boolean(pin.unread) || Boolean(pin.seen && pin.seen !== signature(pr)) || (pin.seenActivity !== undefined && pr.activityAt > pin.seenActivity);
 }
 
 /* Failing-job evidence, without reading logs:
@@ -1344,14 +1345,28 @@ function visiblePins() {
 function acknowledge(key) {
   const pin = pinByKey(key);
   const pr = state.data.get(key);
-  if (!pin || !pr || (pin.seen === signature(pr) && pin.seenActivity === pr.activityAt)) return;
+  if (!pin || !pr || (!pin.unread && pin.seen === signature(pr) && pin.seenActivity === pr.activityAt)) return;
   pin.seen = signature(pr);
   pin.seenActivity = pr.activityAt;
+  delete pin.unread;
   persistBoard();
 }
 
+function toggleUnread(key = state.cursor) {
+  const pin = pinByKey(key);
+  if (!pin) return;
+  if (pin.unread) {
+    acknowledge(key);
+  } else {
+    pin.unread = true;
+    persistBoard();
+  }
+  render();
+}
+
 function setCursor(key) {
-  if (key !== state.cursor) acknowledge(state.cursor);
+  // Leaving a PR marks what arrived while it was open as seen, unless it was just marked unread.
+  if (key !== state.cursor && !pinByKey(state.cursor)?.unread) acknowledge(state.cursor);
   state.cursor = key;
   acknowledge(key);
   render();
@@ -2082,6 +2097,7 @@ function renderDetail(index) {
     el("div", { class: "btn-row detail-tools" }, [
       btn("Open on GitHub ↗", () => openUrl(pr.url)),
       btn("Move to group…", () => openGroupPicker(pin)),
+      btn(pin.unread ? "Mark read" : "Mark unread", () => toggleUnread(pin.key)),
       btn("Refresh", () => queueRefresh(pin, { force: true })),
       btn("Unpin", () => removePin(pr.key))
     ]),
@@ -2854,6 +2870,7 @@ const HELP = [
   ["a", "add PRs (search, lists, paste numbers or URLs)"],
   ["g", "move to a group (or create one)"],
   ["e", "unpin"],
+  ["shift+u", "mark unread (or read again)"],
   ["u", "update branch from base"],
   ["c", "/ci run (offers update-then-run when behind)"],
   ["r / shift+x", "/ci retry / /ci cancel"],
@@ -2897,6 +2914,7 @@ const KEYS = {
   g: () => openGroupPicker(),
   e: () => state.cursor && removePin(state.cursor),
   u: () => updateBranch(),
+  U: () => toggleUnread(),
   c: () => ciCommand("run"),
   r: () => ciCommand("retry"),
   X: () => ciCommand("cancel"),
